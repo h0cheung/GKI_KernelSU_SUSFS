@@ -1,0 +1,22 @@
+{
+  "default": "6.6.139",
+  "versions": {
+    "6.6.139": {
+      "android_version": "android15",
+      "kernel_major_minor": "6.6",
+      "sublevel": 139,
+      "aosp_ref": "refs/tags/android15-6.6-2026-07_r5",
+      "kernel_localversion": "-android15-8-g5d4cdf2ffe45-ab16023396-4k",
+      "kernel_build_timestamp": "Wed Aug  5 22:41:46 UTC 2026",
+      "kernel_build_user": "kleaf",
+      "kernel_build_host": "build-host",
+      "kernel_build_version": "1",
+      "avb_partition_size": 100663296,
+      "avb_algorithm": "SHA256_RSA4096",
+      "avb_rollback_index": 1738713600,
+      "avb_os_version": "15",
+      "avb_fingerprint": "Lenovo/TB322FC_PRC/TB322FC:17/CQ2A.260712.001/ZUXOS_2.5.02.086_261010_PRC:user/release-keys",
+      "avb_security_patch": "2026-11-05"
+    }
+  }
+}

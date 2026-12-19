@@ -1,575 +1,825 @@
-name: GKI 6.6 Kernel Build
+name: Y700 Gen 4 GKI Kernel Build
 
 permissions:
   contents: write
   actions: write
 
-env:
-  gz_branch: 'heads'
-
 on:
   workflow_dispatch:
     inputs:
-      sub_level:
-        description: "📝请选择要编译的版本"
+      kernel_version:
+        description: "Kernel version (defined in config/kernels.json)"
         required: true
         type: choice
         options:
-          - '56'
-          - '89'
-          - '118'
-          - '最新'
-        default: '118'
+          - "6.6.139"
+        default: "6.6.139"
+      variant:
+        description: "Build variant"
+        required: true
+        type: choice
+        options:
+          - KernelSU
+          - NoRoot
+        default: KernelSU
+      source_mode:
+        description: "KernelSU & SUSFS source revision (pinned = config/pins.env, latest = upstream branch tips)"
+        required: true
+        type: choice
+        options:
+          - pinned
+          - latest
+        default: pinned
       avb_security_patch:
-        description: "🔒AVB 签名安全补丁日期（仅用于 avbtool 签名）"
+        description: "AVB boot security patch level (YYYY-MM-DD)"
         required: false
         type: string
-        default: '2026-02-05'
-      kernelsu_variant:
-        description: "选择 KernelSU"
-        required: true
-        type: choice
-        options:
-          - SukiSU
-          - ReSukiSU
-          - NoRoot
-        default: NoRoot
-      BBG:
-        description: '是否启用BBG基带守护?'
-        required: false
-        type: boolean
-        default: false
-      use_susfs:
-        description: '是否启用 SUSFS?'
+        default: "2026-11-05"
+      enable_susfs:
+        description: "Enable SUSFS (non-dev branch, KernelSU variant only)"
         required: true
         type: boolean
         default: true
-      use_hymofs:
-        description: '是否启用 HymoFS 混合挂载?'
+      enable_bbg:
+        description: "[A1] Enable Baseband Guard (BBG) LSM"
+        required: true
+        type: boolean
+        default: true
+      enable_unicode_fix:
+        description: "[A2] Apply Unicode zero-width bypass fix (CVE-2024-43093/50089)"
+        required: true
+        type: boolean
+        default: true
+      enable_cve_2026_43499:
+        description: "[A3] Apply CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain"
+        required: true
+        type: boolean
+        default: true
+      enable_stock_config_spoof:
+        description: "[A4] Spoof /proc/config.gz with official AOSP stock GKI config"
+        required: true
+        type: boolean
+        default: true
+      enable_nomount:
+        description: "[A5] Integrate NoMount VFS redirection (experimental, default off)"
         required: true
         type: boolean
         default: false
-      use_zram:
-        description: '是否开启 lz4kd & lz4k_oplus 算法?'
+      enable_adios:
+        description: "[B1] Enable ADIOS I/O scheduler (default scheduler)"
+        required: true
+        type: boolean
+        default: true
+      enable_zram_light:
+        description: "[B2] Add LZ4HC crypto backend to Image (keeps stock ZRAM=m in system_dlkm)"
+        required: true
+        type: boolean
+        default: true
+      enable_bbr:
+        description: "[C1] Enable BBRv1 + FQ as default congestion control / qdisc"
+        required: true
+        type: boolean
+        default: true
+      enable_bbrv3:
+        description: "[C2] Backport TCP BBRv3 + FQ as default (overrides BBRv1 default when enabled)"
+        required: true
+        type: boolean
+        default: true
+      enable_networking:
+        description: "[C3] Enable advanced networking (IPSet / Netfilter / CAKE / WireGuard / TTL)"
+        required: true
+        type: boolean
+        default: true
+      enable_cifs:
+        description: "[C4] Enable CIFS / SMB network filesystem"
+        required: true
+        type: boolean
+        default: true
+      enable_misc:
+        description: "[C5] Enable misc baseline configs (OverlayFS / TMPFS_XATTR / POSIX_ACL / KALLSYMS_ALL)"
+        required: true
+        type: boolean
+        default: true
+      enable_xpad:
+        description: "[D1] Enable extra gamepad IDs in xpad driver (LeadJoy / GameSir / BEITONG) + FF"
+        required: true
+        type: boolean
+        default: true
+      enable_ntsync:
+        description: "[D2] Backport NTSync driver (/dev/ntsync)"
+        required: true
+        type: boolean
+        default: true
+      enable_droidspaces:
+        description: "[D3] Enable DroidSpaces container support (SYSVIPC kABI + namespaces + binfmt)"
+        required: true
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish signed boot.img and build assets to GitHub Releases"
         required: true
         type: boolean
         default: true
 
 jobs:
   build:
-    name: Build_${{ inputs.sub_level }}
-    runs-on: ubuntu-latest
+    name: "Build ${{ inputs.variant }} (${{ inputs.kernel_version }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: 设置内核版本配置
+      - name: Resolve kernel metadata & upstream commits
         run: |
-          # 根据选择的 sub_level 设置版本相关的配置
-          case "${{ inputs.sub_level }}" in
-            56)
-              echo "sub_level=6.6.56" >> $GITHUB_ENV
-              echo "os_patch_level=2024-11" >> $GITHUB_ENV
-              echo "KERNEL_NAME=6.6.56-android15-8-g38447e018c92-ab12829524-4k" >> $GITHUB_ENV
-              echo "KERNEL_TIME=Thu Dec 19 17:58:46 UTC 2024" >> $GITHUB_ENV
-              echo "releases=TB322FC_1.1.11.120" >> $GITHUB_ENV
-              echo "AVB_ROLLBACK_INDEX=1738713600" >> $GITHUB_ENV
-              echo "AVB_FINGERPRINT=Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.10.043_250510_PRC:user/release-keys" >> $GITHUB_ENV
-              ;;
-            89)
-              echo "sub_level=6.6.89" >> $GITHUB_ENV
-              echo "os_patch_level=2025-06" >> $GITHUB_ENV
-              echo "KERNEL_NAME=6.6.89-android15-8-g14220ae4ce65-ab13680582-4k" >> $GITHUB_ENV
-              echo "KERNEL_TIME=Mon Jun 23 07:30:57 UTC 2025" >> $GITHUB_ENV
-              echo "releases=TB322FC_1.1.11.263" >> $GITHUB_ENV
-              echo "AVB_ROLLBACK_INDEX=1757364229" >> $GITHUB_ENV
-              echo "AVB_FINGERPRINT=Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.11.263_251105_PRC:user/release-keys" >> $GITHUB_ENV
-              ;;
-            118)
-              echo "sub_level=6.6.118" >> $GITHUB_ENV
-              echo "os_patch_level=2026-01" >> $GITHUB_ENV
-              echo "KERNEL_NAME=6.6.118-android15-8-g350f378eb496-ab14943902-4k" >> $GITHUB_ENV
-              echo "KERNEL_TIME=Thu Feb 26 02:40:50 UTC 2026" >> $GITHUB_ENV
-              echo "releases=TB322_ZUXOS_1.5.10.183" >> $GITHUB_ENV
-              echo "AVB_ROLLBACK_INDEX=1757364229" >> $GITHUB_ENV
-              echo "AVB_FINGERPRINT=Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.11.263_251105_PRC:user/release-keys" >> $GITHUB_ENV
-              ;;
-            最新)
-              echo "sub_level=6.6.lts" >> $GITHUB_ENV
-              echo "os_patch_level=lts" >> $GITHUB_ENV
-              echo "KERNEL_NAME=6.6.89-android15-8-g14220ae4ce65-ab13680582-4k" >> $GITHUB_ENV
-              echo "KERNEL_TIME=Mon Jun 23 07:30:57 UTC 2025" >> $GITHUB_ENV
-              echo "releases=TB322FC_1.1.11.263" >> $GITHUB_ENV
-              echo "AVB_ROLLBACK_INDEX=1757364229" >> $GITHUB_ENV
-              echo "AVB_FINGERPRINT=Lenovo/TB322FC_PRC/TB322FC:15/AQ3A.250129.001/ZUXOS_1.1.11.263_251105_PRC:user/release-keys" >> $GITHUB_ENV
-              ;;
-          esac
+          set -euo pipefail
+          KVER="${{ inputs.kernel_version }}"
+          JSON="$GITHUB_WORKSPACE/config/kernels.json"
 
-      - name: 安装依赖 & 初始化源码仓库及工具链
+          python3 - "$JSON" "$KVER" >> "$GITHUB_ENV" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          kver = sys.argv[2]
+          if kver not in data["versions"]:
+              raise SystemExit(f"Unsupported kernel_version: {kver}")
+          v = data["versions"][kver]
+          for k, val in v.items():
+              print(f"KCFG_{k.upper()}={val}")
+          PY
+
+          source "$GITHUB_WORKSPACE/config/pins.env"
+          echo "KERNELSU_REPO=$KERNELSU_REPO" >> "$GITHUB_ENV"
+          echo "KERNELSU_BRANCH=$KERNELSU_BRANCH" >> "$GITHUB_ENV"
+          echo "SUSFS_REPO=$SUSFS_REPO" >> "$GITHUB_ENV"
+          echo "SUSFS_BRANCH=$SUSFS_BRANCH" >> "$GITHUB_ENV"
+
+          if [ "${{ inputs.source_mode }}" = "latest" ]; then
+            RESOLVED_KSU_COMMIT="$(git ls-remote "$KERNELSU_REPO" "refs/heads/${KERNELSU_BRANCH}" | awk '{print $1; exit}')"
+            RESOLVED_SUSFS_COMMIT="$(git ls-remote "$SUSFS_REPO" "refs/heads/${SUSFS_BRANCH}" | awk '{print $1; exit}')"
+            echo "[*] source_mode=latest -> KernelSU=$RESOLVED_KSU_COMMIT, SUSFS=$RESOLVED_SUSFS_COMMIT"
+          else
+            RESOLVED_KSU_COMMIT="$KERNELSU_COMMIT"
+            RESOLVED_SUSFS_COMMIT="$SUSFS_COMMIT"
+            echo "[*] source_mode=pinned -> KernelSU=$RESOLVED_KSU_COMMIT, SUSFS=$RESOLVED_SUSFS_COMMIT"
+          fi
+
+          if ! [[ "$RESOLVED_KSU_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Failed to resolve KernelSU commit SHA: $RESOLVED_KSU_COMMIT"
+            exit 1
+          fi
+          if ! [[ "$RESOLVED_SUSFS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Failed to resolve SUSFS commit SHA: $RESOLVED_SUSFS_COMMIT"
+            exit 1
+          fi
+
+          echo "RESOLVED_KSU_COMMIT=$RESOLVED_KSU_COMMIT" >> "$GITHUB_ENV"
+          echo "RESOLVED_SUSFS_COMMIT=$RESOLVED_SUSFS_COMMIT" >> "$GITHUB_ENV"
+
+          SEC_PATCH="${{ inputs.avb_security_patch }}"
+          if [ -z "$SEC_PATCH" ]; then
+            SEC_PATCH="$(jq -r --arg k "$KVER" '.versions[$k].avb_security_patch' "$JSON")"
+          fi
+          echo "RESOLVED_AVB_SECURITY_PATCH=$SEC_PATCH" >> "$GITHUB_ENV"
+
+          # Initialize patch status ledger
+          mkdir -p "$GITHUB_WORKSPACE/build-meta"
+          : > "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: Free disk space & install build dependencies
         run: |
-          rm -rf kernel_workspace
-          mkdir kernel_workspace
-          cd kernel_workspace
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL &
 
-          sudo apt-mark hold firefox &&
-          sudo apt-mark hold libc-bin &&
-          sudo apt purge man-db &&
-          sudo rm -rf /var/lib/man-db/auto-update &&
-          sudo apt update &&
-          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev ccache p7zip-full &
-
-          echo "正在克隆源码仓库..."
-          aria2c -s16 -x16 -k1M "https://android.googlesource.com/kernel/common/+archive/refs/${gz_branch}/android15-6.6-${os_patch_level}.tar.gz" -o common.tar.gz && \
-          mkdir -p common && \
-          tar -xzf common.tar.gz -C common && \
-          rm -f common.tar.gz &
-
-          echo "正在克隆llvm-clang18工具链..." &&
-          mkdir -p clang18 &&
-          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip -o clang.zip &&
-          unzip -q clang.zip -d clang18 &&
-          rm -rf clang.zip &
-
-          echo "正在克隆构建工具..." &&
-          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip -o build-tools.zip &&
-          unzip -q build-tools.zip &&
-          rm -rf build-tools.zip &
-
-          # 并行克隆所有补丁仓库
-          echo "正在克隆补丁仓库..."
-          git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-android15-6.6 &
-          git clone https://github.com/ShirkNeko/SukiSU_patch.git &
-          git clone https://github.com/Xiaomichael/kernel_patches.git &
-          git clone https://github.com/cctv18/oppo_oplus_realme_sm8750.git &
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 binutils bc bison flex build-essential ccache curl dwarves \
+            git jq libelf-dev libssl-dev p7zip-full perl python3 python-is-python3 \
+            rsync unzip xz-utils
 
           wait
-          echo "所有源码、工具链及补丁仓库初始化完成！"
-          echo "正在去除 ABI 保护 & 去除 dirty 后缀..."
-          rm common/android/abi_gki_protected_exports_* || true
-          for f in common/scripts/setlocalversion; do
-            sed -i 's/ -dirty//g' "$f"
-            sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
-          done
-
-      - name: 配置 ccache
-        run: |
-          echo "CCACHE_DIR=$HOME/.ccache_${{ env.sub_level }}" >> $GITHUB_ENV
-          echo "CCACHE_MAXSIZE=3G" >> $GITHUB_ENV
-          echo "当前磁盘空间："
           df -h
 
-      - name: 还原 ccache 缓存
+      - name: Download AOSP kernel source & Clang 18 toolchain
+        run: |
+          set -euo pipefail
+          rm -rf kernel_workspace
+          mkdir -p kernel_workspace/common kernel_workspace/clang18
+          cd kernel_workspace
+
+          AOSP_URL="https://android.googlesource.com/kernel/common/+archive/${KCFG_AOSP_REF}.tar.gz"
+          echo "[*] Downloading kernel source: $AOSP_URL"
+          (
+            curl -fL --retry 4 --retry-delay 5 --retry-all-errors "$AOSP_URL" -o common.tar.gz
+            tar -xzf common.tar.gz -C common
+            rm -f common.tar.gz
+          ) &
+          PID_SRC=$!
+
+          echo "[*] Downloading LLVM Clang 18 (r510928) toolchain..."
+          (
+            aria2c -s16 -x16 -k1M \
+              "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip" \
+              -o clang.zip
+            unzip -q clang.zip -d clang18
+            rm -f clang.zip
+          ) &
+          PID_CLANG=$!
+
+          echo "[*] Downloading kernel build-tools..."
+          (
+            aria2c -s16 -x16 -k1M \
+              "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip" \
+              -o build-tools.zip
+            unzip -q build-tools.zip
+            rm -f build-tools.zip
+          ) &
+          PID_TOOLS=$!
+
+          wait "$PID_SRC"
+          wait "$PID_CLANG"
+          wait "$PID_TOOLS"
+
+          if [ ! -f common/Makefile ]; then
+            echo "::error::Kernel source extraction failed: common/Makefile missing"
+            exit 1
+          fi
+
+          # Remove ABI protected exports restriction and dirty suffix
+          rm -f common/android/abi_gki_protected_exports_* || true
+          sed -i 's/ -dirty//g' common/scripts/setlocalversion
+          sed -i 's/check_defconfig//' common/build.config.gki || true
+
+          ACTUAL_SUBLEVEL="$(grep '^SUBLEVEL = ' common/Makefile | awk '{print $3}')"
+          echo "ACTUAL_SUBLEVEL=$ACTUAL_SUBLEVEL" >> "$GITHUB_ENV"
+          echo "[+] Kernel source ready: ${KCFG_KERNEL_MAJOR_MINOR}.${ACTUAL_SUBLEVEL} (${KCFG_AOSP_REF})"
+
+      - name: Configure & restore ccache
+        run: |
+          echo "CCACHE_DIR=$HOME/.ccache_${{ inputs.kernel_version }}" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=4G" >> "$GITHUB_ENV"
+
+      - name: Restore ccache cache
         uses: actions/cache@v4
-        id: ccache-restore
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ env.sub_level }}-${{ runner.os }}-${{ github.sha }}
+          key: ccache-${{ inputs.kernel_version }}-${{ inputs.variant }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.sub_level }}-${{ runner.os }}-
-            ccache-${{ env.sub_level }}-
+            ccache-${{ inputs.kernel_version }}-${{ inputs.variant }}-
+            ccache-${{ inputs.kernel_version }}-
 
-      - name: 初始化 ccache
+      - name: Initialize ccache
         run: |
-          export CCACHE_COMPILERCHECK="none"
-          export CCACHE_BASEDIR="${{ github.workspace }}"
-          export CCACHE_NOHASHDIR="true"
-          export CCACHE_HARDLINK="true"
-          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
-          export CCACHE_MAXSIZE="${{ env.CCACHE_MAXSIZE }}"
-
           mkdir -p "$CCACHE_DIR"
           ccache -M "$CCACHE_MAXSIZE"
           ccache -o compression=true
-          echo "ccache初始状态:"
+          ccache -o sloppiness=file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros
           ccache -s
- 
-      - name: 应用手柄补丁
-        run: |
-          cd kernel_workspace/common
-          cp $GITHUB_WORKSPACE/patches/xpad.c drivers/input/joystick/xpad.c
-          echo "CONFIG_INPUT_FF_MEMLESS=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_JOYSTICK_XPAD=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_JOYSTICK_XPAD_FF=y" >> ./arch/arm64/configs/gki_defconfig
-          echo "CONFIG_JOYSTICK_XPAD_LEDS=y" >> ./arch/arm64/configs/gki_defconfig
 
-      - name: 配置 BBG 基带守护
-        if: ${{ inputs.BBG }}
+      - name: Setup Original KernelSU (tiann/KernelSU)
+        if: ${{ inputs.variant == 'KernelSU' }}
         run: |
-          echo "正在启用内核级基带保护支持…"
+          set -euo pipefail
           cd kernel_workspace
-          wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
-          echo "CONFIG_BBG=y" >> ./common/arch/arm64/configs/gki_defconfig
-          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/lockdown/lockdown,baseband_guard/ } }' ./common/security/Kconfig
+          git clone --branch "$KERNELSU_BRANCH" "$KERNELSU_REPO" KernelSU
+          git -C KernelSU checkout "$RESOLVED_KSU_COMMIT"
 
-      - name: 配置 KernelSU
-        if: ${{ inputs.kernelsu_variant != 'NoRoot' }}
-        id: ksu_version
+          KSU_COMMIT_SHORT="$(git -C KernelSU rev-parse --short=12 HEAD)"
+          KSU_COMMIT_DATE="$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M UTC' --format='%cd')"
+          KSU_GIT_COUNT="$(git -C KernelSU rev-list --count HEAD)"
+          KSU_VERSION="$((30000 + KSU_GIT_COUNT))"
+          KSU_TAG="$(git -C KernelSU describe --tags --abbrev=0 2>/dev/null || echo "unknown")"
+
+          echo "KSU_COMMIT_SHORT=$KSU_COMMIT_SHORT" >> "$GITHUB_ENV"
+          echo "KSU_COMMIT_DATE=$KSU_COMMIT_DATE" >> "$GITHUB_ENV"
+          echo "KSU_VERSION=$KSU_VERSION" >> "$GITHUB_ENV"
+          echo "KSU_TAG=$KSU_TAG" >> "$GITHUB_ENV"
+
+          # Wire drivers/kernelsu symlink, Makefile, and Kconfig
+          ln -srf KernelSU/kernel common/drivers/kernelsu
+          grep -q 'kernelsu/' common/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> common/drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' common/drivers/Kconfig || sed -i '/^endmenu$/i source "drivers/kernelsu/Kconfig"' common/drivers/Kconfig
+
+          python3 -c '
+          import sys
+          p = sys.argv[1]
+          txt = open(p, encoding="utf-8").read()
+          if "CONFIG_KSU=y" not in txt:
+              txt += "\nCONFIG_KSU=y\n"
+          open(p, "w", encoding="utf-8").write(txt)
+          ' common/arch/arm64/configs/gki_defconfig
+
+          echo "[+] Original KernelSU ready: version=${KSU_VERSION} (${KSU_TAG}, commit ${KSU_COMMIT_SHORT})"
+
+      - name: Setup SUSFS (simonpunk/susfs4ksu non-dev)
+        if: ${{ inputs.variant == 'KernelSU' && inputs.enable_susfs }}
         run: |
+          set -euo pipefail
           cd kernel_workspace
-          if [ "${{ inputs.kernelsu_variant }}" == "SukiSU" ]; then
-            echo "正在配置 SukiSU Ultra..."
-            curl -LSs "https://raw.githubusercontent.com/ShirkNeko/SukiSU-Ultra/refs/heads/main/kernel/setup.sh" | bash -s builtin
-          elif [ "${{ inputs.kernelsu_variant }}" == "ReSukiSU" ]; then
-            echo "正在配置 ReSukiSU..."
-            curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -s builtin
+          git clone --branch "$SUSFS_BRANCH" "$SUSFS_REPO" susfs4ksu
+          git -C susfs4ksu checkout "$RESOLVED_SUSFS_COMMIT"
+
+          SUSFS_COMMIT_SHORT="$(git -C susfs4ksu rev-parse --short=12 HEAD)"
+          SUSFS_COMMIT_DATE="$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M UTC' --format='%cd')"
+          SUSFS_VER="$(grep -m1 'SUSFS_VERSION' susfs4ksu/kernel_patches/include/linux/susfs.h | sed -E 's/.*"([^"]+)".*/\1/')"
+
+          echo "SUSFS_COMMIT_SHORT=$SUSFS_COMMIT_SHORT" >> "$GITHUB_ENV"
+          echo "SUSFS_COMMIT_DATE=$SUSFS_COMMIT_DATE" >> "$GITHUB_ENV"
+          echo "SUSFS_VER=$SUSFS_VER" >> "$GITHUB_ENV"
+
+          # 1. Patch KernelSU tree with 10_enable_susfs_for_ksu.patch
+          KSU_PATCH="$PWD/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+          test -f "$KSU_PATCH"
+          echo "[*] Applying 10_enable_susfs_for_ksu.patch to KernelSU..."
+          patch -d KernelSU -p1 --forward --batch < "$KSU_PATCH"
+          if find KernelSU -name '*.rej' | grep -q .; then
+            echo "::error::10_enable_susfs_for_ksu.patch left .rej files"
+            exit 1
           fi
 
-          cd ./KernelSU
-          GIT_COMMIT_HASH=$(git rev-parse --short=8 HEAD)
-          echo "当前提交哈希: $GIT_COMMIT_HASH"
+          # 2. Copy SUSFS kernel sources and patch common/
+          cp susfs4ksu/kernel_patches/fs/* common/fs/
+          cp susfs4ksu/kernel_patches/include/linux/* common/include/linux/
+          KERNEL_PATCH="$PWD/susfs4ksu/kernel_patches/50_add_susfs_in_gki-${KCFG_ANDROID_VERSION}-${KCFG_KERNEL_MAJOR_MINOR}.patch"
+          test -f "$KERNEL_PATCH"
+          echo "[*] Applying $(basename "$KERNEL_PATCH") to common/..."
+          patch -d common -p1 --forward --batch < "$KERNEL_PATCH"
+          if find common -name '*.rej' | grep -q .; then
+            echo "::error::SUSFS kernel patch left .rej files"
+            exit 1
+          fi
 
-          # 获取 KernelSU API 版本号
-          for i in {1..3}; do
-            if [ "${{ inputs.kernelsu_variant }}" == "SukiSU" ]; then
-              KSU_API_VERSION=$(curl -s "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/builtin/kernel/Kbuild" | grep -m1 "KSU_VERSION_API :=" | awk -F'= ' '{print $2}' | tr -d '[:space:]')
+          # 3. Fix 6.6+ Clang selinux_hide.c warnings/visibility
+          bash "$GITHUB_WORKSPACE/scripts/fix_selinux_hide.sh" "$PWD"
+
+          # 4. Enable SUSFS Kconfig symbols (only those declared in KernelSU/kernel/Kconfig)
+          DEFCONFIG="common/arch/arm64/configs/gki_defconfig"
+          SUSFS_FRAG="$(mktemp)"
+          trap 'rm -f "$SUSFS_FRAG"' EXIT
+          for sym in \
+            KSU_SUSFS \
+            KSU_SUSFS_SUS_PATH \
+            KSU_SUSFS_SUS_MOUNT \
+            KSU_SUSFS_SUS_KSTAT \
+            KSU_SUSFS_SPOOF_UNAME \
+            KSU_SUSFS_ENABLE_LOG \
+            KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            KSU_SUSFS_OPEN_REDIRECT \
+            KSU_SUSFS_SUS_MAP \
+            KSU_SUSFS_PRIORITY_UID_FILTER; do
+            if grep -qE "^[[:space:]]*(menu)?config[[:space:]]+${sym}([[:space:]]|$)" KernelSU/kernel/Kconfig; then
+              echo "CONFIG_${sym}=y" >> "$SUSFS_FRAG"
             else
-              KSU_API_VERSION=$(curl -s "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/Kbuild" | grep -m1 "KSU_VERSION_API :=" | awk -F'= ' '{print $2}' | tr -d '[:space:]')
+              echo "[*] Skipping undeclared SUSFS Kconfig symbol: CONFIG_${sym}"
             fi
-            [ -n "$KSU_API_VERSION" ] && break || sleep 1
           done
-          [ -z "$KSU_API_VERSION" ] &&   KSU_API_VERSION="3.1.7"
-          echo "KSU_API_VERSION=$KSU_API_VERSION" >> $GITHUB_ENV
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" "$DEFCONFIG" "$SUSFS_FRAG"
 
-          KSU_VERSION=$(expr $(git rev-list --count HEAD) + 37185 2>/dev/null || echo 114514)
-          echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
-          echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
-          echo "KernelSU 版本号: v${KSU_API_VERSION}-${GIT_COMMIT_HASH}"
+          printf "SUSFS\tEnabled (%s @ %s)\n" "$SUSFS_VER" "$SUSFS_COMMIT_SHORT" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          echo "[+] SUSFS ${SUSFS_VER} (${SUSFS_COMMIT_SHORT}) applied cleanly"
 
-      - name: 配置 SUSFS
-        if: ${{ inputs.use_susfs && inputs.kernelsu_variant != 'NoRoot' }}
+      - name: Record SUSFS disabled status
+        if: ${{ inputs.variant != 'KernelSU' || !inputs.enable_susfs }}
         run: |
+          if [ "${{ inputs.variant }}" = "NoRoot" ]; then
+            printf "SUSFS\tN/A (NoRoot)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            printf "SUSFS\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          fi
+
+      - name: "[A1] Apply Baseband Guard (BBG)"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_bbg }}" != "true" ]; then
+            printf "Baseband Guard (BBG)\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
           cd kernel_workspace
-          echo "正在添加 SUSFS 补丁..."
-          cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch ./common/
-          cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
-          cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
-          cp ./SukiSU_patch/hooks/scope_min_manual_hooks_v1.6.patch ./common/
-          cd ./common
-          patch -p1 < 50_add_susfs_in_gki-android15-6.6.patch || true
+          curl -fsSL --retry 4 --retry-delay 5 https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh | bash
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
+          grep -q 'baseband_guard' common/security/Kconfig
+          echo "CONFIG_BBG=y" > /tmp/bbg.fragment
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" common/arch/arm64/configs/gki_defconfig /tmp/bbg.fragment
+          rm -f /tmp/bbg.fragment
+          BBG_SHA="$(git -C Baseband-guard rev-parse --short=8 HEAD 2>/dev/null || echo 'main')"
+          printf "Baseband Guard (BBG)\tEnabled (Applied @ %s)\n" "$BBG_SHA" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
 
-          # 6.6.56 特殊修复
-          if [ "${{ inputs.sub_level }}" == "56" ]; then
-            cd ./fs/proc
-            sed -i 's/vma = find_vma(mm, start_vaddr);/struct vm_area_struct *vma = find_vma(mm, start_vaddr);/' task_mmu.c
+      - name: "[A2] Apply Unicode zero-width bypass fix"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_unicode_fix }}" != "true" ]; then
+            printf "Unicode Bypass Fix\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace/common
+          if [ -f fs/unicode/mkutf8data.c ] && ! grep -q 'ignore_init' fs/unicode/mkutf8data.c; then
+            echo "[*] Unicode bypass fix already upstream; skipping"
+            printf "Unicode Bypass Fix\tEnabled (Already Upstream)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/unicode_bypass_fix_6.1+.patch"
+          printf "Unicode Bypass Fix\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[A3] Apply CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_cve_2026_43499 }}" != "true" ]; then
+            printf "CVE-2026-43499/53163 rtmutex Fix\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace/common
+          OUT="$(bash "$GITHUB_WORKSPACE/patches/cve_2026_43499/apply_cve_2026_43499.sh" \
+            "$KCFG_KERNEL_MAJOR_MINOR" \
+            "$ACTUAL_SUBLEVEL" \
+            "$GITHUB_WORKSPACE/patches/cve_2026_43499")"
+          echo "$OUT"
+          if echo "$OUT" | grep -q "fix chain is upstream" || ! echo "$OUT" | grep -q "Applied"; then
+            printf "CVE-2026-43499/53163 rtmutex Fix\tEnabled (Already Upstream)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            printf "CVE-2026-43499/53163 rtmutex Fix\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           fi
 
-      - name: 配置 Manual Hook (无 SUSFS)
-        if: ${{ !inputs.use_susfs && inputs.kernelsu_variant != 'NoRoot' }}
+      - name: "[A4] Spoof /proc/config.gz with official AOSP stock config"
         run: |
-          cd kernel_workspace/common
-          echo "Applying Manual Hook patch..."
-          patch -p1 -F 3 < $GITHUB_WORKSPACE/patches/sukisu-manual-hook.patch
+          set -euo pipefail
+          if [ "${{ inputs.enable_stock_config_spoof }}" != "true" ]; then
+            printf "/proc/config.gz Stock Spoof\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          ANDROID_MAJ="${KCFG_ANDROID_VERSION#android}"
+          OVERRIDE=""
+          [ -f "$GITHUB_WORKSPACE/config/stock_defconfig" ] && OVERRIDE="$GITHUB_WORKSPACE/config/stock_defconfig"
+          bash "$GITHUB_WORKSPACE/scripts/spoof_stock_config.sh" \
+            "$GITHUB_WORKSPACE/kernel_workspace/common" \
+            "$KCFG_KERNEL_MAJOR_MINOR" \
+            "$ANDROID_MAJ" \
+            "$OVERRIDE"
+          printf "/proc/config.gz Stock Spoof\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
 
-      - name: 配置 HymoFS
-        if: ${{ inputs.use_hymofs }}
+      - name: "[A5] Integrate NoMount VFS redirection"
         run: |
-          cd kernel_workspace/common
+          set -euo pipefail
+          if [ "${{ inputs.enable_nomount }}" != "true" ]; then
+            printf "NoMount VFS Redirection\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace
+          NOMOUNT_TAG="$(curl -fsSL --retry 3 https://api.github.com/repos/maxsteeel/nomount/releases/latest | jq -r '.tag_name // empty' || true)"
+          [ -z "$NOMOUNT_TAG" ] && NOMOUNT_TAG="v2.3.1"
+          git clone --depth 1 --branch "$NOMOUNT_TAG" https://github.com/maxsteeel/nomount.git NoMount-src
+          test -f NoMount-src/kernel/src/nomount.c
+          mkdir -p common/fs/nomount
+          cp -f NoMount-src/kernel/src/nomount.c NoMount-src/kernel/src/nomount.h \
+                NoMount-src/kernel/src/Kconfig NoMount-src/kernel/src/Makefile common/fs/nomount/
+          grep -q 'fs/nomount/Kconfig' common/fs/Kconfig || printf '\nsource "fs/nomount/Kconfig"\n' >> common/fs/Kconfig
+          grep -q 'nomount' common/fs/Makefile || printf '\nobj-$(CONFIG_NOMOUNT) += nomount/\n' >> common/fs/Makefile
+          echo "CONFIG_NOMOUNT=y" > /tmp/nomount.fragment
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" common/arch/arm64/configs/gki_defconfig /tmp/nomount.fragment
+          rm -f /tmp/nomount.fragment
 
-          if [ "${{ inputs.use_susfs }}" == "false" ]; then
-            echo "Applying fix-hymofs-blankline.patch for 6.6 (SUSFS disabled)"
-            patch -p1 < $GITHUB_WORKSPACE/patches/fix-hymofs-blankline.patch
+          mkdir -p "$GITHUB_WORKSPACE/nomount-assets"
+          ZIP_URL="$(curl -fsSL --retry 3 "https://api.github.com/repos/maxsteeel/nomount/releases/tags/${NOMOUNT_TAG}" \
+            | jq -r '[.assets[] | select(.name | test("\\.zip$"))] | .[0].browser_download_url // empty' || true)"
+          if [ -n "$ZIP_URL" ]; then
+            curl -fL --retry 3 "$ZIP_URL" -o "$GITHUB_WORKSPACE/nomount-assets/NoMount-${NOMOUNT_TAG}-metamodule.zip"
+          fi
+          printf "NoMount VFS Redirection\tEnabled (Applied @ %s)\n" "$NOMOUNT_TAG" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[B1] Apply ADIOS I/O scheduler"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_adios }}" != "true" ]; then
+            printf "ADIOS I/O Scheduler\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace/common
+          patch -p1 --forward --batch --ignore-whitespace -F 3 < "$GITHUB_WORKSPACE/patches/adios_ioscheduler.patch"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
+            arch/arm64/configs/gki_defconfig \
+            "$GITHUB_WORKSPACE/config/fragments/adios.fragment"
+          printf "ADIOS I/O Scheduler\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[B2] Enable LZ4HC crypto backend for ZRAM"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_zram_light }}" != "true" ]; then
+            printf "ZRAM LZ4HC Crypto Backend\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
+            kernel_workspace/common/arch/arm64/configs/gki_defconfig \
+            "$GITHUB_WORKSPACE/config/fragments/zram_light.fragment"
+          printf "ZRAM LZ4HC Crypto Backend\tEnabled (CONFIG_CRYPTO_LZ4HC=y; keeps stock ZRAM=m)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[C1-C5] Apply Networking, BBR/BBRv3, CIFS & Misc enhancements"
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          DEFCONFIG="arch/arm64/configs/gki_defconfig"
+
+          # C3: Advanced networking (IPSet / Netfilter / CAKE / WireGuard / TTL)
+          if [ "${{ inputs.enable_networking }}" = "true" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" "$DEFCONFIG" "$GITHUB_WORKSPACE/config/fragments/networking.fragment"
+            printf "Advanced Networking (IPSet/CAKE/WG)\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            printf "Advanced Networking (IPSet/CAKE/WG)\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           fi
 
-          curl -LSs https://raw.githubusercontent.com/Anatdx/HymoFS/main/setup.sh | bash -s defconfig arch/arm64/configs/gki_defconfig
-
-          echo "CFLAGS_hymofs.o := -Wno-unused-variable -Wno-bitwise-instead-of-logical" >> fs/Makefile
-          if [ "${{ inputs.use_susfs }}" == "false" ]; then
-            echo "CONFIG_HYMOFS_USE_KSU=n" >> arch/arm64/configs/gki_defconfig
-          fi
-
-      - name: 应用 Unicode 绕过补丁
-        run: |
-          cd kernel_workspace/common
-          echo "Applying Unicode bypass fix patch..."
-          cp ../kernel_patches/common/unicode_bypass_fix_6.1+.patch ./unicode_bypass_fix.patch
-          patch -p1 -F 3 < unicode_bypass_fix.patch || true
-
-      - name: 应用 lz4armv8 硬件加速补丁
-        run: |
-          echo "正在添加 lz4armv8 硬件加速补丁..."
-          cd kernel_workspace/common
-          if [ ! -f "fs/f2fs/lz4armv8/lz4accel.c" ] || [ ! -f "fs/f2fs/lz4armv8/lz4accel.h" ] || [ ! -f "fs/f2fs/lz4armv8/lz4armv8.S" ]; then
-            cp $GITHUB_WORKSPACE/patches/lz4armv8_support.patch ./
-            if patch -p1 --ignore-whitespace -F 3 < lz4armv8_support.patch; then
-              echo "lz4armv8 硬件加速补丁应用成功"
+          # C2: TCP BBRv3 backport (takes precedence over C1 BBRv1 default)
+          if [ "${{ inputs.enable_bbrv3 }}" = "true" ]; then
+            patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/0001-net-tcp-backport-BBRv3-to-android15-6.6.patch"
+            python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" "$DEFCONFIG" "$GITHUB_WORKSPACE/config/fragments/bbrv3.fragment"
+            printf "TCP BBRv3 + FQ Default\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            if [ "${{ inputs.enable_bbr }}" = "true" ]; then
+              printf "TCP BBRv1 + FQ Default\tEnabled (Compiled in; default is bbr3)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
             else
-              echo "::warning::lz4armv8 硬件加速补丁应用失败，请检查日志"
+              printf "TCP BBRv1 + FQ Default\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
             fi
-            rm -f lz4armv8_support.patch
-          fi
-
-      - name: 应用 ADIOS IO 调度器补丁
-        run: |
-          echo "正在添加 ADIOS IO 调度器补丁..."
-          cd kernel_workspace/common
-          if [ ! -f "block/adios.c" ] || ! grep -q "config MQ_IOSCHED_ADIOS" block/Kconfig.iosched; then
-            cp $GITHUB_WORKSPACE/patches/adios_ioscheduler.patch ./
-            if patch -p1 --ignore-whitespace -F 3 < adios_ioscheduler.patch; then
-              echo "ADIOS IO 调度器补丁应用成功"
+          else
+            printf "TCP BBRv3 + FQ Default\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            if [ "${{ inputs.enable_bbr }}" = "true" ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" "$DEFCONFIG" "$GITHUB_WORKSPACE/config/fragments/bbrv1.fragment"
+              printf "TCP BBRv1 + FQ Default\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
             else
-              echo "::warning::ADIOS IO 调度器补丁应用失败，请检查日志"
-            fi
-            rm -f adios_ioscheduler.patch
-          fi
-
-      - name: 应用 lz4 1.10.0 & zstd 1.5.7 补丁
-        run: |
-          echo "正在添加 lz4 1.10.0 & zstd 1.5.7 补丁…"
-          cd kernel_workspace
-          cp ./oppo_oplus_realme_sm8750/zram_patch/001-lz4.patch ./common/
-          cp ./oppo_oplus_realme_sm8750/zram_patch/lz4armv8.S ./common/lib
-          cp ./oppo_oplus_realme_sm8750/zram_patch/002-zstd.patch ./common/
-          cd ./common
-          git apply -p1 < 001-lz4.patch || true
-          patch -p1 < 002-zstd.patch || true
-
-      - name: 应用 lz4kd & lz4k_oplus 补丁
-        if: ${{ inputs.use_zram }}
-        run: |
-          echo "正在添加 lz4kd & lz4k_oplus 补丁..."
-          cd kernel_workspace/common
-          
-          cp -r ../SukiSU_patch/other/zram/lz4k/include/linux/* ./include/linux/
-          cp -r ../SukiSU_patch/other/zram/lz4k/lib/* ./lib/
-          cp -r ../SukiSU_patch/other/zram/lz4k/crypto/* ./crypto/
-          cp -r ../SukiSU_patch/other/zram/lz4k_oplus ./lib/
-          
-          # 应用 lz4kd 补丁
-          cp ../SukiSU_patch/other/zram/zram_patch/6.6/lz4kd.patch ./
-          echo "正在打 lz4kd 补丁"
-          patch -p1 -F 3 < lz4kd.patch || true
-          
-          # 应用 lz4k_oplus 补丁
-          cp ../SukiSU_patch/other/zram/zram_patch/6.6/lz4k_oplus.patch ./
-          echo "正在打 lz4k_oplus 补丁"
-          patch -p1 -F 3 < lz4k_oplus.patch || true
-          echo '完成 lz4kd & lz4k_oplus 补丁'
-
-      - name: 设置编译配置
-        run: |
-          cd kernel_workspace
-
-          if [ "${{ inputs.kernelsu_variant }}" != "NoRoot" ]; then
-            echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
-          fi
-
-          echo "CONFIG_CRYPTO_LZ4=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_CRYPTO_LZ4HC=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_CRYPTO_LZ4KD=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_CRYPTO_ZSTD=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_KERNEL_MODE_NEON=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_MQ_IOSCHED_ADIOS=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_F2FS_FS_COMPRESSION=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_F2FS_FS_LZ4=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_F2FS_FS_LZ4HC=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_F2FS_FS_ZSTD=y" >> ./common/arch/arm64/configs/gki_defconfig
-
-          # lz4kd & lz4k_oplus 配置
-          if [ "${{ inputs.use_zram }}" == "true" ]; then
-            echo "CONFIG_ZSMALLOC=y" >> ./common/arch/arm64/configs/gki_defconfig
-            sed -i 's/CONFIG_ZRAM=m/CONFIG_ZRAM=y/g' ./common/arch/arm64/configs/gki_defconfig
-            echo "CONFIG_CRYPTO_LZ4K=y" >> ./common/arch/arm64/configs/gki_defconfig
-            echo "CONFIG_CRYPTO_842=y" >> ./common/arch/arm64/configs/gki_defconfig
-            echo "CONFIG_CRYPTO_LZ4K_OPLUS=y" >> ./common/arch/arm64/configs/gki_defconfig
-            echo "CONFIG_ZRAM_WRITEBACK=y" >> ./common/arch/arm64/configs/gki_defconfig
-            echo "CONFIG_ZRAM_DEF_COMP=lz4kd" >> ./common/arch/arm64/configs/gki_defconfig
-          fi
-
-          echo "CONFIG_TCP_CONG_ADVANCED=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_BBR=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_BIC=n" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_CUBIC=n" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_WESTWOOD=n" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TCP_CONG_HTCP=n" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_DEFAULT_TCP_CONG=bbr" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NET_SCH_FQ=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_DEFAULT_FQ=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_NET_SCH_DEFAULT=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_DEFAULT_NET_SCH=fq" >> ./common/arch/arm64/configs/gki_defconfig
-
-          if [ "${{ inputs.kernelsu_variant }}" != "NoRoot" ]; then
-            if [ "${{ inputs.use_susfs }}" == "true" ]; then
-              echo "CONFIG_KSU_SUSFS=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_SUS_KSTAT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_TRY_UMOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_SUSFS_SUS_MAP=y" >> ./common/arch/arm64/configs/gki_defconfig
-            else
-              echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
-              echo "CONFIG_KSU_MANUAL_HOOK=y" >> ./common/arch/arm64/configs/gki_defconfig
+              printf "TCP BBRv1 + FQ Default\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
             fi
           fi
 
-          echo "CONFIG_TMPFS_XATTR=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TMPFS_POSIX_ACL=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_TMPFS=y" >> ./common/arch/arm64/configs/gki_defconfig
-          echo "CONFIG_HEADERS_INSTALL=n" >> ./common/arch/arm64/configs/gki_defconfig
+          # C4: CIFS / SMB
+          if [ "${{ inputs.enable_cifs }}" = "true" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" "$DEFCONFIG" "$GITHUB_WORKSPACE/config/fragments/cifs.fragment"
+            printf "CIFS / SMB Filesystem\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            printf "CIFS / SMB Filesystem\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          fi
 
-          # 移除 check_defconfig
-          sudo sed -i 's/check_defconfig//' ./common/build.config.gki
+          # C5: Misc baseline
+          if [ "${{ inputs.enable_misc }}" = "true" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" "$DEFCONFIG" "$GITHUB_WORKSPACE/config/fragments/misc.fragment"
+            printf "Misc Baseline (OverlayFS/TMPFS/Kallsyms)\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            printf "Misc Baseline (OverlayFS/TMPFS/Kallsyms)\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          fi
 
-      - name: 写入内核名称
+      - name: "[D1] Apply xpad extra gamepad support"
         run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_xpad }}" != "true" ]; then
+            printf "Gamepad xpad Extra Devices\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace/common
+          patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/xpad_extra_devices.patch"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
+            arch/arm64/configs/gki_defconfig \
+            "$GITHUB_WORKSPACE/config/fragments/xpad.fragment"
+          printf "Gamepad xpad Extra Devices\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[D2] Apply NTSync backport"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_ntsync }}" != "true" ]; then
+            printf "NTSync (/dev/ntsync)\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace/common
+          patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/ntsync_base.patch"
+          patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/ntsync_compat_6.6.patch"
+          echo "CONFIG_NTSYNC=y" > /tmp/ntsync.fragment
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" arch/arm64/configs/gki_defconfig /tmp/ntsync.fragment
+          rm -f /tmp/ntsync.fragment
+          printf "NTSync (/dev/ntsync)\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[D3] Apply DroidSpaces container support"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_droidspaces }}" != "true" ]; then
+            printf "DroidSpaces Container Support\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace/common
+          patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/GKI-6.6-sysvipc_kabi_3_4_5.patch"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
+            arch/arm64/configs/gki_defconfig \
+            "$GITHUB_WORKSPACE/config/fragments/droidspaces.fragment"
+          printf "DroidSpaces Container Support\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: Verify zero patch rejects & set stock kernel name
+        run: |
+          set -euo pipefail
           cd kernel_workspace
-          echo "内核名称: $KERNEL_NAME"
-          # 替换 setlocalversion 中的版本输出
-          sed -i "s/echo ...KERNELVERSION...file_localversion...config_localversion...LOCALVERSION...scm_version.*/echo ${KERNEL_NAME}/" ./common/scripts/setlocalversion
+          if find common -name '*.rej' | grep -q .; then
+            echo "::error::Found .rej files in kernel source tree:"
+            find common -name '*.rej'
+            exit 1
+          fi
 
-      - name: 构建内核
+          # Set stock CONFIG_LOCALVERSION and strip scm_version in setlocalversion
+          echo "CONFIG_LOCALVERSION=\"${KCFG_KERNEL_LOCALVERSION}\"" > /tmp/localversion.fragment
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
+            common/arch/arm64/configs/gki_defconfig \
+            /tmp/localversion.fragment
+          rm -f /tmp/localversion.fragment
+          sed -i 's/${scm_version}//' common/scripts/setlocalversion
+          echo "[+] Configured stock LOCALVERSION: ${KCFG_KERNEL_LOCALVERSION}"
+
+      - name: Build kernel Image
         run: |
-          WORKDIR="$(pwd)"
-          export PATH="/usr/lib/ccache:$PATH"
-          export PATH="$WORKDIR/kernel_workspace/clang18/bin:$PATH"
-          export PATH="$WORKDIR/kernel_workspace/build-tools/bin:$PATH"
-
-          CLANG_DIR="$WORKDIR/kernel_workspace/clang18/bin"
-          CLANG_VERSION="$($CLANG_DIR/clang --version | head -n 1)"
-          LLD_VERSION="$($CLANG_DIR/ld.lld --version | head -n 1)"
-          echo "编译器信息:"
-          echo "Clang版本: $CLANG_VERSION"
-          echo "LLD版本: $LLD_VERSION"
-
-          export CCACHE_LOGFILE="${{ github.workspace }}/kernel_workspace/ccache.log"
+          set -euo pipefail
+          WORKDIR="$GITHUB_WORKSPACE"
+          export PATH="/usr/lib/ccache:$WORKDIR/kernel_workspace/clang18/bin:$WORKDIR/kernel_workspace/build-tools/bin:$PATH"
+          export CCACHE_DIR="$CCACHE_DIR"
           export CCACHE_COMPILERCHECK="none"
-          export CCACHE_BASEDIR="${{ github.workspace }}"
+          export CCACHE_BASEDIR="$WORKDIR"
           export CCACHE_NOHASHDIR="true"
           export CCACHE_HARDLINK="true"
-          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
-          export CCACHE_MAXSIZE="3G"
-          echo "sloppiness = file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros" >> "$CCACHE_DIR/ccache.conf"
+
+          export KBUILD_BUILD_USER="${KCFG_KERNEL_BUILD_USER}"
+          export KBUILD_BUILD_HOST="${KCFG_KERNEL_BUILD_HOST}"
+          export KBUILD_BUILD_VERSION="${KCFG_KERNEL_BUILD_VERSION}"
+          export KBUILD_BUILD_TIMESTAMP="${KCFG_KERNEL_BUILD_TIMESTAMP}"
+
+          echo "[*] Compiler:"
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
 
           cd kernel_workspace/common
+          MAKE_ARGS=(
+            -j"$(nproc --all)"
+            LLVM=1
+            ARCH=arm64
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CC="ccache clang"
+            LD=ld.lld
+            HOSTLD=ld.lld
+            O=out
+            LOCALVERSION=""
+            KCFLAGS+=-O2
+            KCFLAGS+=-Wno-error
+          )
 
-          export FAKESTAT="2025-05-25 12:00:00"
-          export FAKETIME="@2025-05-25 13:00:00"
-          # 下载时间劫持库
-          wget https://github.com/cctv18/oppo_oplus_realme_sm8750/raw/refs/heads/main/lib/libfakestat.so
-          wget https://github.com/cctv18/oppo_oplus_realme_sm8750/raw/refs/heads/main/lib/libfaketimeMT.so
-          chmod 777 ./*.so
-          SO_DIR=$(pwd)
-          export PRELOAD_LIBS="$SO_DIR/libfakestat.so $SO_DIR/libfaketimeMT.so"
+          make "${MAKE_ARGS[@]}" gki_defconfig
+          # Build UAPI headers first so KernelSU's preinit runner finds $(objtree)/usr/include
+          make "${MAKE_ARGS[@]}" headers
+          make "${MAKE_ARGS[@]}" Image
 
-          # 创建 CC (编译器) 包装器
-          echo '#!/bin/bash' > cc-wrapper
-          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> cc-wrapper
-          echo 'export FAKESTAT="'$FAKESTAT'"' >> cc-wrapper
-          echo 'export FAKETIME="'$FAKETIME'"' >> cc-wrapper
-          echo 'ccache clang "$@"' >> cc-wrapper
+          IMAGE="out/arch/arm64/boot/Image"
+          test -s "$IMAGE"
+          BANNER="$(strings "$IMAGE" | grep -m 1 '^Linux version ' || true)"
+          echo "[+] Built kernel banner: $BANNER"
+          echo "BUILT_KERNEL_BANNER=$BANNER" >> "$GITHUB_ENV"
 
-          # 创建 LD (链接器) 包装器
-          echo '#!/bin/bash' > ld-wrapper
-          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> ld-wrapper
-          echo 'export FAKESTAT="'$FAKESTAT'"' >> ld-wrapper
-          echo 'export FAKETIME="'$FAKETIME'"' >> ld-wrapper
-          echo 'ld.lld "$@"' >> ld-wrapper
-
-          chmod +x cc-wrapper ld-wrapper
-
-          export KBUILD_BUILD_VERSION="1"
-          export KBUILD_BUILD_TIMESTAMP="${KERNEL_TIME}"
-
-          # 清理空间
-          sudo rm -rf /usr/share/dotnet &
-          sudo rm -rf /usr/local/lib/android &
-          sudo rm -rf /opt/ghc &
-          sudo rm -rf /opt/hostedtoolcache/CodeQL &
-
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
-
-          echo "内核编译完成！"
-          echo "ccache状态："
+          EXPECTED_RELEASE="${KCFG_KERNEL_MAJOR_MINOR}.${ACTUAL_SUBLEVEL}${KCFG_KERNEL_LOCALVERSION}"
+          if ! echo "$BANNER" | grep -qF "Linux version ${EXPECTED_RELEASE} "; then
+            echo "::error::Built kernel banner does not match expected release '${EXPECTED_RELEASE}'"
+            exit 1
+          fi
           ccache -s
-          echo "编译后空间:"
-          df -h
 
-      - name: 重命名镜像
-        run: |
-          cd kernel_workspace/common/out/arch/arm64/boot
-          cp ./Image "./kernel"
-
-      - name: 创建并签名 boot.img
+      - name: Package & AVB-sign boot.img
         env:
           BOOT_SIGN_KEY: ${{ secrets.BOOT_SIGN_KEY }}
         run: |
-          cd kernel_workspace
-
-          # 下载 AOSP 工具链
-          AOSP_MIRROR=https://android.googlesource.com
-          BRANCH=main-kernel-build-2024
-          git clone $AOSP_MIRROR/kernel/prebuilts/build-tools -b $BRANCH --depth 1 kernel-build-tools
-          git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
-
-          AVBTOOL=$GITHUB_WORKSPACE/kernel_workspace/kernel-build-tools/linux-x86/bin/avbtool
-          MKBOOTIMG=$GITHUB_WORKSPACE/kernel_workspace/mkbootimg/mkbootimg.py
-          BOOT_SIGN_KEY_PATH=$GITHUB_WORKSPACE/kernel_workspace/kernel-build-tools/linux-x86/share/avb/testkey_rsa4096.pem
-
-          # 使用自定义密钥
-          echo "$BOOT_SIGN_KEY" > $BOOT_SIGN_KEY_PATH
-
-          # 复制 Image 文件
-          cp ./common/out/arch/arm64/boot/Image ./Image
-
-          echo "Building boot.img"
-          $MKBOOTIMG --header_version 4 --kernel Image --output boot.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((96 * 1024 * 1024)) --image boot.img --algorithm SHA256_RSA4096 --key $BOOT_SIGN_KEY_PATH --rollback_index ${{ env.AVB_ROLLBACK_INDEX }} --prop 'com.android.build.boot.os_version:15' --prop 'com.android.build.boot.fingerprint:${{ env.AVB_FINGERPRINT }}' --prop 'com.android.build.boot.security_patch:${{ inputs.avb_security_patch }}'
-
-          # 重命名为有意义的文件名
-          mv boot.img android15-${{ env.sub_level }}-boot.img
-          rm Image
-
-      - name: 生成 Release 信息
-        run: |
-          TIMESTAMP=$(date -u +%Y%m%d%H%M)
-          NEW_TAG="${{ inputs.kernelsu_variant }}-${{ inputs.sub_level }}-${TIMESTAMP}"
-          echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
-
-          RELEASE_NAME="${{ inputs.kernelsu_variant }} - GKI 6.6.${{ inputs.sub_level }}"
-          echo "RELEASE_NAME=$RELEASE_NAME" >> $GITHUB_ENV
-
-          RELEASE_NOTES="## GKI 6.6 Kernel Build"
-          RELEASE_NOTES+="\n\n**KernelSU Variant**: ${{ inputs.kernelsu_variant }}"
-          RELEASE_NOTES+="\n**Kernel Version**: 6.6.${{ inputs.sub_level }}"
-          if [ "${{ inputs.kernelsu_variant }}" != "NoRoot" ]; then
-            RELEASE_NOTES+="\n**SUSFS**: ${{ inputs.use_susfs && 'Enabled' || 'Disabled (Manual Hook)' }}"
-          fi
-          RELEASE_NOTES+="\n**HymoFS**: ${{ inputs.use_hymofs && 'Enabled' || 'Disabled' }}"
-          RELEASE_NOTES+="\n**LTO**: thin"
-
-          if [ "${{ inputs.kernelsu_variant }}" == "SukiSU" ]; then
-            RELEASE_NOTES+="\n\n**SukiSU Manager**:\n-> https://github.com/ShirkNeko/SukiSU-Ultra"
-          elif [ "${{ inputs.kernelsu_variant }}" == "ReSukiSU" ]; then
-            RELEASE_NOTES+="\n\n**ReSukiSU Manager**:\n-> https://github.com/ReSukiSU/ReSukiSU"
+          set -euo pipefail
+          KEY_PATH="$GITHUB_WORKSPACE/scripts/avb/testkey_rsa4096.pem"
+          KEY_SOURCE="Vendored AOSP public testkey_rsa4096.pem"
+          if [ -n "${BOOT_SIGN_KEY:-}" ]; then
+            KEY_PATH="$(mktemp)"
+            printf '%s\n' "$BOOT_SIGN_KEY" > "$KEY_PATH"
+            KEY_SOURCE="GitHub Secret (BOOT_SIGN_KEY)"
+            trap 'rm -f "$KEY_PATH"' EXIT
           fi
 
-          echo "RELEASE_NOTES<<EOF" >> $GITHUB_ENV
-          echo -e "$RELEASE_NOTES" >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
+          OUT_BOOT="$GITHUB_WORKSPACE/kernel_workspace/boot.img"
+          SIGN_LOG="$GITHUB_WORKSPACE/build-meta/avb-info.txt"
+          python3 "$GITHUB_WORKSPACE/scripts/avb/build_and_sign_boot.py" \
+            --kernel "$GITHUB_WORKSPACE/kernel_workspace/common/out/arch/arm64/boot/Image" \
+            --output "$OUT_BOOT" \
+            --avbtool "$GITHUB_WORKSPACE/scripts/avb/avbtool.py" \
+            --key "$KEY_PATH" \
+            --partition-size "$KCFG_AVB_PARTITION_SIZE" \
+            --algorithm "$KCFG_AVB_ALGORITHM" \
+            --rollback-index "$KCFG_AVB_ROLLBACK_INDEX" \
+            --os-version "$KCFG_AVB_OS_VERSION" \
+            --fingerprint "$KCFG_AVB_FINGERPRINT" \
+            --security-patch "$RESOLVED_AVB_SECURITY_PATCH" | tee "$SIGN_LOG"
 
-      - name: 准备上传文件
+          PUBKEY_SHA1="$(grep -m1 'Public key (sha1):' "$SIGN_LOG" | awk '{print $NF}')"
+          echo "AVB_PUBKEY_SHA1=$PUBKEY_SHA1" >> "$GITHUB_ENV"
+          echo "AVB_KEY_SOURCE=$KEY_SOURCE" >> "$GITHUB_ENV"
+
+      - name: Prepare release assets & English release notes
         run: |
-          mkdir -p release-assets
-          cp kernel_workspace/android15-${{ env.sub_level }}-boot.img release-assets/
-          cd release-assets
-          sha256sum * > SHA256SUMS.txt
-          cd ..
-          echo "准备上传的文件:"
-          ls -lh ./release-assets
+          set -euo pipefail
+          TIMESTAMP="$(date -u +%Y%m%d-%H%M)"
+          VARIANT="${{ inputs.variant }}"
+          KVER="${{ inputs.kernel_version }}"
+          VARIANT_SLUG="$(echo "$VARIANT" | tr '[:upper:]' '[:lower:]')"
+          if [ "$VARIANT" = "KernelSU" ] && [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            VARIANT_TAG="KernelSU-SUSFS"
+            VARIANT_SLUG="kernelsu-susfs"
+          else
+            VARIANT_TAG="$VARIANT"
+          fi
 
-      - name: 创建 GitHub Release
+          TAG="${VARIANT_TAG}-${KVER}-${TIMESTAMP}"
+          TITLE="Lenovo Y700 Gen 4 (TB322FC) · GKI ${KVER} · ${VARIANT_TAG}"
+
+          STAGE="$GITHUB_WORKSPACE/release-assets"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+
+          BOOT_NAME="android15-${KVER}-${VARIANT_SLUG}-boot.img"
+          IMG_NAME="android15-${KVER}-${VARIANT_SLUG}-Image"
+          cp "$GITHUB_WORKSPACE/kernel_workspace/boot.img" "$STAGE/$BOOT_NAME"
+          cp "$GITHUB_WORKSPACE/kernel_workspace/common/out/arch/arm64/boot/Image" "$STAGE/$IMG_NAME"
+          if [ -d "$GITHUB_WORKSPACE/nomount-assets" ]; then
+            cp "$GITHUB_WORKSPACE"/nomount-assets/*.zip "$STAGE/" 2>/dev/null || true
+          fi
+
+          (
+            cd "$STAGE"
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          NOTES="$GITHUB_WORKSPACE/build-meta/release-notes.md"
+          {
+            echo "## Lenovo Legion Y700 Gen 4 (TB322FC) — GKI ${KVER} Kernel Build"
+            echo ""
+            echo "### Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Target Device | Lenovo Legion Y700 Gen 4 (TB322FC / SM8750) |"
+            echo "| Kernel Version | \`${KVER}\` (\`${KCFG_AOSP_REF}\`) |"
+            echo "| Build Variant | \`${VARIANT_TAG}\` |"
+            echo "| Source Mode | \`${{ inputs.source_mode }}\` |"
+            if [ "$VARIANT" = "KernelSU" ]; then
+              echo "| KernelSU (Official) | \`${KSU_VERSION}\` (\`${KSU_TAG}\`, commit \`${KSU_COMMIT_SHORT}\`, ${KSU_COMMIT_DATE}) |"
+              if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+                echo "| SUSFS (non-dev \`${SUSFS_BRANCH}\`) | \`${SUSFS_VER}\` (commit \`${SUSFS_COMMIT_SHORT}\`, ${SUSFS_COMMIT_DATE}) |"
+              else
+                echo "| SUSFS | Disabled |"
+              fi
+            else
+              echo "| Root / SUSFS | None (NoRoot) |"
+            fi
+            echo "| Kernel Banner | \`${BUILT_KERNEL_BANNER}\` |"
+            echo "| Build Time (UTC) | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+            echo ""
+            echo "### Patch & Feature Status"
+            echo ""
+            echo "| Patch / Feature | Status |"
+            echo "| --- | --- |"
+            while IFS=$'\t' read -r name status; do
+              [ -n "$name" ] && echo "| ${name} | ${status} |"
+            done < "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            echo ""
+            echo "### AVB Signing Metadata"
+            echo ""
+            echo "| Property | Value |"
+            echo "| --- | --- |"
+            echo "| Algorithm | \`${KCFG_AVB_ALGORITHM}\` |"
+            echo "| Public Key SHA-1 | \`${AVB_PUBKEY_SHA1}\` (${AVB_KEY_SOURCE}) |"
+            echo "| Partition Size | \`${KCFG_AVB_PARTITION_SIZE}\` bytes (96 MiB) |"
+            echo "| Rollback Index | \`${KCFG_AVB_ROLLBACK_INDEX}\` |"
+            echo "| OS Version | \`${KCFG_AVB_OS_VERSION}\` |"
+            echo "| Security Patch | \`${RESOLVED_AVB_SECURITY_PATCH}\` |"
+            echo "| Fingerprint | \`${KCFG_AVB_FINGERPRINT}\` |"
+            if [ "$VARIANT" = "KernelSU" ]; then
+              echo ""
+              echo "### Manager"
+              echo ""
+              echo "- Official KernelSU Manager: https://github.com/tiann/KernelSU/releases"
+            fi
+            echo ""
+            echo "### Assets"
+            echo ""
+            echo "- \`${BOOT_NAME}\` — AVB-signed \`boot.img\` (96 MiB, header v4)"
+            echo "- \`${IMG_NAME}\` — Raw uncompressed ARM64 kernel \`Image\`"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all release assets"
+          } > "$NOTES"
+
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$TITLE" >> "$GITHUB_ENV"
+          cat "$NOTES"
+          ls -lh "$STAGE"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.RELEASE_TAG }}
+          path: |
+            release-assets/*
+            build-meta/release-notes.md
+            build-meta/avb-info.txt
+
+      - name: Create GitHub Release
+        if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.NEW_TAG }}
-          name: ${{ env.RELEASE_NAME }}
-          body: ${{ env.RELEASE_NOTES }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TITLE }}
+          body_path: build-meta/release-notes.md
           files: release-assets/*
