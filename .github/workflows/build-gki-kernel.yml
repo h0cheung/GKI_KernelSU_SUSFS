@@ -66,7 +66,7 @@ on:
         type: boolean
         default: false
       enable_hide_permissive_domains:
-        description: "[A6] Hide AVD_FLAGS_PERMISSIVE in app /sys/fs/selinux/access queries (KernelSU/SUSFS selinux_hide)"
+        description: "[A6] Hide AVD_FLAGS_PERMISSIVE in app selinux/access queries + force Android netlink route/getneigh SELinux bounds"
         required: true
         type: boolean
         default: true
@@ -393,24 +393,23 @@ jobs:
             printf "SUSFS\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           fi
 
-      - name: "[A6] Hide AVD_FLAGS_PERMISSIVE for app selinux/access queries"
+      - name: "[A6] Apply SELinux permissive hide & netlink route/getneigh enforcement"
         run: |
           set -euo pipefail
-          if [ "${{ inputs.variant }}" != "KernelSU" ]; then
-            printf "SELinux Permissive Flag Hide\tN/A (NoRoot)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
-            exit 0
-          fi
           if [ "${{ inputs.enable_hide_permissive_domains }}" != "true" ]; then
-            printf "SELinux Permissive Flag Hide\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            printf "SELinux Permissive Hide & Netlink Bounds\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
             exit 0
           fi
           python3 "$GITHUB_WORKSPACE/scripts/hide_permissive_avd.py" \
             "$GITHUB_WORKSPACE/kernel_workspace" \
+            --variant "${{ inputs.variant }}" \
             --susfs "${{ inputs.enable_susfs }}"
-          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
-            printf "SELinux Permissive Flag Hide\tEnabled (Applied to susfs_security_compute_av_user)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          if [ "${{ inputs.variant }}" != "KernelSU" ]; then
+            printf "SELinux Permissive Hide & Netlink Bounds\tEnabled (Applied netlink route/getneigh bounds; NoRoot)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          elif [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            printf "SELinux Permissive Hide & Netlink Bounds\tEnabled (Applied to susfs_security_compute_av_user + security_load_policycaps)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           else
-            printf "SELinux Permissive Flag Hide\tEnabled (Applied to KernelSU selinux_hide)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            printf "SELinux Permissive Hide & Netlink Bounds\tEnabled (Applied to KernelSU selinux_hide + security_load_policycaps)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           fi
 
       - name: "[A1] Apply Baseband Guard (BBG)"
