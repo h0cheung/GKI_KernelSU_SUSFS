@@ -65,6 +65,11 @@ on:
         required: true
         type: boolean
         default: false
+      enable_hide_permissive_domains:
+        description: "[A6] Hide AVD_FLAGS_PERMISSIVE in app /sys/fs/selinux/access queries (KernelSU/SUSFS selinux_hide)"
+        required: true
+        type: boolean
+        default: true
       enable_adios:
         description: "[B1] Enable ADIOS I/O scheduler (default scheduler)"
         required: true
@@ -386,6 +391,26 @@ jobs:
             printf "SUSFS\tN/A (NoRoot)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           else
             printf "SUSFS\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          fi
+
+      - name: "[A6] Hide AVD_FLAGS_PERMISSIVE for app selinux/access queries"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.variant }}" != "KernelSU" ]; then
+            printf "SELinux Permissive Flag Hide\tN/A (NoRoot)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          if [ "${{ inputs.enable_hide_permissive_domains }}" != "true" ]; then
+            printf "SELinux Permissive Flag Hide\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          python3 "$GITHUB_WORKSPACE/scripts/hide_permissive_avd.py" \
+            "$GITHUB_WORKSPACE/kernel_workspace" \
+            --susfs "${{ inputs.enable_susfs }}"
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            printf "SELinux Permissive Flag Hide\tEnabled (Applied to susfs_security_compute_av_user)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            printf "SELinux Permissive Flag Hide\tEnabled (Applied to KernelSU selinux_hide)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           fi
 
       - name: "[A1] Apply Baseband Guard (BBG)"
