@@ -1,0 +1,4 @@
+# Enable Clang ThinLTO (matches AOSP Kleaf --lto=thin release configuration)
+# CONFIG_LTO_NONE is not set
+# CONFIG_LTO_CLANG_FULL is not set
+CONFIG_LTO_CLANG_THIN=y

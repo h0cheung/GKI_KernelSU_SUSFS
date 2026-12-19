@@ -35,6 +35,14 @@ on:
         required: false
         type: string
         default: "2026-11-05"
+      lto_mode:
+        description: "Clang LTO mode (thin = ThinLTO recommended, none = disable LTO)"
+        required: true
+        type: choice
+        options:
+          - thin
+          - none
+        default: thin
       enable_susfs:
         description: "Enable SUSFS (non-dev branch, KernelSU variant only)"
         required: true
@@ -639,6 +647,18 @@ jobs:
             exit 1
           fi
 
+          # Apply LTO mode
+          if [ "${{ inputs.lto_mode }}" = "thin" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
+              common/arch/arm64/configs/gki_defconfig \
+              "$GITHUB_WORKSPACE/config/fragments/lto_thin.fragment"
+            printf "Clang LTO\tThinLTO (CONFIG_LTO_CLANG_THIN=y)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            echo "[+] Enabled Clang ThinLTO"
+          else
+            printf "Clang LTO\tNone (CONFIG_LTO_NONE=y)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            echo "[*] Keeping CONFIG_LTO_NONE=y"
+          fi
+
           # Set stock CONFIG_LOCALVERSION and strip scm_version in setlocalversion
           echo "CONFIG_LOCALVERSION=\"${KCFG_KERNEL_LOCALVERSION}\"" > /tmp/localversion.fragment
           python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" \
@@ -679,8 +699,7 @@ jobs:
             HOSTLD=ld.lld
             O=out
             LOCALVERSION=""
-            KCFLAGS+=-O2
-            KCFLAGS+=-Wno-error
+            KCFLAGS="-D__ANDROID_COMMON_KERNEL__ -Wno-error"
           )
 
           make "${MAKE_ARGS[@]}" gki_defconfig
@@ -778,6 +797,7 @@ jobs:
             echo "| Target Device | Lenovo Legion Y700 Gen 4 (TB322FC / SM8750) |"
             echo "| Kernel Version | \`${KVER}\` (\`${KCFG_AOSP_REF}\`) |"
             echo "| Build Variant | \`${VARIANT_TAG}\` |"
+            echo "| LTO Mode | \`${{ inputs.lto_mode }}\` |"
             echo "| Source Mode | \`${{ inputs.source_mode }}\` |"
             if [ "$VARIANT" = "KernelSU" ]; then
               echo "| KernelSU (Official) | \`${KSU_VERSION}\` (\`${KSU_TAG}\`, commit \`${KSU_COMMIT_SHORT}\`, ${KSU_COMMIT_DATE}) |"
