@@ -59,7 +59,7 @@ on:
         type: boolean
         default: true
       enable_cve_2026_43499:
-        description: "[A3] Apply CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain"
+        description: "[A3] Apply CVE fix chain (CVE-2026-43499/53163, CVE-2026-64560, CVE-2026-98260)"
         required: true
         type: boolean
         default: true
@@ -75,6 +75,11 @@ on:
         default: false
       enable_hide_permissive_domains:
         description: "[A6] Hide AVD_FLAGS_PERMISSIVE in app selinux/access queries + force Android netlink route/getneigh SELinux bounds"
+        required: true
+        type: boolean
+        default: true
+      enable_vpnhide:
+        description: "[A7] Integrate VPNHide Next in-tree kernel subsystem (CONFIG_VPNHIDE=y)"
         required: true
         type: boolean
         default: true
@@ -453,11 +458,13 @@ jobs:
           patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/unicode_bypass_fix_6.1+.patch"
           printf "Unicode Bypass Fix\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
 
-      - name: "[A3] Apply CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain"
+      - name: "[A3] Apply CVE security fixes (43499/53163, 64560, 98260)"
         run: |
           set -euo pipefail
           if [ "${{ inputs.enable_cve_2026_43499 }}" != "true" ]; then
             printf "CVE-2026-43499/53163 rtmutex Fix\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            printf "CVE-2026-64560 sighand/timer Fix\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            printf "CVE-2026-98260 exec/timer Fix\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
             exit 0
           fi
           cd kernel_workspace/common
@@ -470,6 +477,27 @@ jobs:
             printf "CVE-2026-43499/53163 rtmutex Fix\tEnabled (Already Upstream)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           else
             printf "CVE-2026-43499/53163 rtmutex Fix\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          fi
+
+          # CVE-2026-64560 (sighand release barrier + POSIX CPU timer lookup)
+          if grep -Fq 'smp_store_release(&tsk->sighand, NULL);' kernel/exit.c && \
+             grep -Fq 'smp_acquire__after_ctrl_dep();' kernel/signal.c; then
+            echo "[*] CVE-2026-64560 already upstream; skipping"
+            printf "CVE-2026-64560 sighand/timer Fix\tEnabled (Already Upstream)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/cve-2026-64560-fix.patch"
+            grep -Fq 'smp_store_release(&tsk->sighand, NULL);' kernel/exit.c
+            printf "CVE-2026-64560 sighand/timer Fix\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          fi
+
+          # CVE-2026-98260 (early POSIX CPU timer cleanup in begin_new_exec)
+          if grep -Fq 'posixtimer_exec(me);' fs/exec.c; then
+            echo "[*] CVE-2026-98260 already upstream; skipping"
+            printf "CVE-2026-98260 exec/timer Fix\tEnabled (Already Upstream)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+          else
+            patch -p1 --forward --batch < "$GITHUB_WORKSPACE/patches/cve-2026-98260-fix.patch"
+            grep -Fq 'posixtimer_exec(me);' fs/exec.c
+            printf "CVE-2026-98260 exec/timer Fix\tEnabled (Applied)\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
           fi
 
       - name: "[A4] Spoof /proc/config.gz with official AOSP stock config"
@@ -517,6 +545,26 @@ jobs:
             curl -fL --retry 3 "$ZIP_URL" -o "$GITHUB_WORKSPACE/nomount-assets/NoMount-${NOMOUNT_TAG}-metamodule.zip"
           fi
           printf "NoMount VFS Redirection\tEnabled (Applied @ %s)\n" "$NOMOUNT_TAG" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+
+      - name: "[A7] Integrate VPNHide Next in-tree subsystem"
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.enable_vpnhide }}" != "true" ]; then
+            printf "VPNHide Next (in-tree)\tDisabled\n" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
+            exit 0
+          fi
+          cd kernel_workspace
+          VPNHIDE_DIR="$PWD/vpnhide_next_backend"
+          rm -rf "$VPNHIDE_DIR"
+          git clone --filter=blob:none https://github.com/soranerai/vpnhide_next_backend.git "$VPNHIDE_DIR"
+          VPNHIDE_TAG="$(git -C "$VPNHIDE_DIR" describe --tags "$(git -C "$VPNHIDE_DIR" rev-list --tags -n 1)")"
+          git -C "$VPNHIDE_DIR" checkout "tags/$VPNHIDE_TAG"
+          bash "$VPNHIDE_DIR/kpatch/scripts/apply.sh" "$PWD/common" "${KCFG_ANDROID_VERSION}-${KCFG_KERNEL_MAJOR_MINOR}"
+          echo "CONFIG_VPNHIDE=y" > /tmp/vpnhide.fragment
+          python3 "$GITHUB_WORKSPACE/scripts/apply_config_fragment.py" common/arch/arm64/configs/gki_defconfig /tmp/vpnhide.fragment
+          rm -f /tmp/vpnhide.fragment
+          echo "VPNHIDE_TAG=$VPNHIDE_TAG" >> "$GITHUB_ENV"
+          printf "VPNHide Next (in-tree)\tEnabled (Applied @ %s)\n" "$VPNHIDE_TAG" >> "$GITHUB_WORKSPACE/build-meta/patch-status.tsv"
 
       - name: "[B1] Apply ADIOS I/O scheduler"
         run: |
@@ -709,7 +757,7 @@ jobs:
 
           IMAGE="out/arch/arm64/boot/Image"
           test -s "$IMAGE"
-          BANNER="$(strings "$IMAGE" | grep -m 1 '^Linux version ' || true)"
+          BANNER="$(strings "$IMAGE" | grep -m 1 '^Linux version [0-9]' || true)"
           echo "[+] Built kernel banner: $BANNER"
           echo "BUILT_KERNEL_BANNER=$BANNER" >> "$GITHUB_ENV"
 
@@ -833,9 +881,12 @@ jobs:
             echo "| Fingerprint | \`${KCFG_AVB_FINGERPRINT}\` |"
             if [ "$VARIANT" = "KernelSU" ]; then
               echo ""
-              echo "### Manager"
+              echo "### Manager & Companion Modules"
               echo ""
               echo "- Official KernelSU Manager: https://github.com/tiann/KernelSU/releases"
+              if [ "${{ inputs.enable_vpnhide }}" = "true" ]; then
+                echo "- VPNHide Next companion module/app (\`${VPNHIDE_TAG:-latest}\`): https://github.com/soranerai/vpnhide_next_backend/releases"
+              fi
             fi
             echo ""
             echo "### Assets"
